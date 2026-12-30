@@ -8,6 +8,15 @@ st.set_page_config(page_title="Selfridges PO (PSM6 Fix)", layout="wide")
 st.title("Selfridges PO Converter (Layout Fix)")
 st.info("Applying 'Single Block' extraction mode to fix column misalignment.")
 
+def tidy_description(text):
+    """Readable name: trimmed, single spaces between words, upper case."""
+    return re.sub(r"\s+", " ", text or "").strip().upper()
+
+def name_key(text):
+    """Lookup key: upper case, letters and digits only (all spaces/punctuation removed),
+    so OCR spacing differences ("WHOLE  MILK", "WHOLEMILK", "WHO LE MILK") all match."""
+    return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+
 uploaded_file = st.file_uploader("Upload Selfridges PO PDF", type="pdf")
 
 if uploaded_file is not None:
@@ -61,14 +70,16 @@ if uploaded_file is not None:
             
             if match:
                 line_num = match.group(1)
-                sku = match.group(2)
+                # Take the SKU from the original text: the l/O swap above is only
+                # meant for the numbers and would turn e.g. "L-WHOLE" into "L-WH0LE".
+                sku = clean_line[match.start(2):match.end(2)].upper()
                 unit_cost = match.group(3)
                 line_cost = match.group(4)
                 
                 # Qty is the number right before the unit cost in the middle section
                 # We grab the text between SKU and Unit Cost
                 # "L-WH...   EA 1 24   18.44"
-                middle_section = line_fixed.split(sku)[1].split(unit_cost)[0]
+                middle_section = line_fixed[match.end(2):match.start(3)]
                 
                 # Find the last number in that middle section
                 qty_candidates = re.findall(r"\d+", middle_section)
@@ -89,10 +100,19 @@ if uploaded_file is not None:
                     if re.match(r"^\d+\s+[A-Z]", nl_clean):
                         break
 
-                    # EAN Finder
-                    ean_match = re.search(r"(\d{12,14})", nl_clean)
+                    # EAN Finder (OCR sometimes puts spaces inside the barcode)
+                    ean_match = None
+                    for cand in re.findall(r"\d[\d ]{10,18}\d", nl_clean):
+                        digits = cand.replace(" ", "")
+                        if 12 <= len(digits) <= 14:
+                            ean_match = digits
+                            break
+                    if not ean_match:
+                        # Fall back to the original rule (an unbroken 12-14 digit run)
+                        plain = re.search(r"(?<!\d)(\d{12,14})(?!\d)", nl_clean)
+                        if plain: ean_match = plain.group(1)
                     if ean_match:
-                        ean = ean_match.group(1)
+                        if not ean: ean = ean_match
                     
                     # Description Finder
                     # It's usually the line that isn't the EAN and isn't a page header
@@ -104,7 +124,8 @@ if uploaded_file is not None:
                 extracted_data.append({
                     "Line": line_num,
                     "Vendor Product Number": sku,
-                    "Description": description,
+                    "Description": tidy_description(description),
+                    "Name Key": name_key(description),
                     "EAN No": ean,
                     "Qty": qty,
                     "Unit Cost": unit_cost,
