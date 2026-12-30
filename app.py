@@ -9,14 +9,23 @@ st.set_page_config(page_title="Selfridges PO (PSM6 Fix)", layout="wide")
 st.title("Selfridges PO Converter (Layout Fix)")
 st.info("Applying 'Single Block' extraction mode to fix column misalignment.")
 
+def fix_ocr_numbers(text):
+    """OCR often reads a zero as Q or O inside numbers, e.g. "1QQML" for "100ML".
+    Once a number has started, any following Q/O is turned into 0.
+    "OZ" (ounces) is left alone, so "12OZ" stays "12OZ"."""
+    text = (text or "").upper()
+    return re.sub(r"\d(?:[0-9Q]|O(?!Z))*",
+                  lambda m: m.group(0).replace("Q", "0").replace("O", "0"),
+                  text)
+
 def tidy_description(text):
-    """Readable name: trimmed, single spaces between words, upper case."""
-    return re.sub(r"\s+", " ", text or "").strip().upper()
+    """Readable name: OCR zeros fixed, trimmed, single spaces between words, upper case."""
+    return re.sub(r"\s+", " ", fix_ocr_numbers(text)).strip()
 
 def name_key(text):
     """Lookup key: upper case, letters and digits only (all spaces/punctuation removed),
     so OCR spacing differences ("WHOLE  MILK", "WHOLEMILK", "WHO LE MILK") all match."""
-    return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+    return re.sub(r"[^A-Z0-9]", "", fix_ocr_numbers(text))
 
 TEXT_COLUMNS = ["Vendor Product Number", "Description", "Name Key", "EAN No"]
 
