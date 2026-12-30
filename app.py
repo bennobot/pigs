@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import re
+import io
 import pytesseract
 from pdf2image import convert_from_bytes
 
@@ -8,14 +9,53 @@ st.set_page_config(page_title="Selfridges PO (PSM6 Fix)", layout="wide")
 st.title("Selfridges PO Converter (Layout Fix)")
 st.info("Applying 'Single Block' extraction mode to fix column misalignment.")
 
+def fix_ocr_numbers(text):
+    """OCR often reads a zero as Q or O inside numbers, e.g. "1QQML" for "100ML".
+    Once a number has started, any following Q/O is turned into 0.
+    "OZ" (ounces) is left alone, so "12OZ" stays "12OZ"."""
+    text = (text or "").upper()
+    return re.sub(r"\d(?:[0-9Q]|O(?!Z))*",
+                  lambda m: m.group(0).replace("Q", "0").replace("O", "0"),
+                  text)
+
 def tidy_description(text):
-    """Readable name: trimmed, single spaces between words, upper case."""
-    return re.sub(r"\s+", " ", text or "").strip().upper()
+    """Readable name: OCR zeros fixed, trimmed, single spaces between words, upper case."""
+    return re.sub(r"\s+", " ", fix_ocr_numbers(text)).strip()
 
 def name_key(text):
     """Lookup key: upper case, letters and digits only (all spaces/punctuation removed),
     so OCR spacing differences ("WHOLE  MILK", "WHOLEMILK", "WHO LE MILK") all match."""
-    return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+    return re.sub(r"[^A-Z0-9]", "", fix_ocr_numbers(text))
+
+TEXT_COLUMNS = ["Vendor Product Number", "Description", "Name Key", "EAN No"]
+
+def build_excel(df):
+    """Excel file with codes stored as text, so EANs never show as 5.06502E+12
+    or lose a leading zero. Quantities and costs are stored as real numbers."""
+    out = df.copy()
+    for col in TEXT_COLUMNS:
+        if col in out.columns:
+            out[col] = out[col].fillna("").astype(str)
+    for col in ["Qty", "Unit Cost", "Line Cost"]:
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col].astype(str).str.replace(",", ""), errors="coerce")
+
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        out.to_excel(writer, index=False, sheet_name="PO Lines")
+        ws = writer.sheets["PO Lines"]
+        for idx, col in enumerate(out.columns, start=1):
+            letter = ws.cell(row=1, column=idx).column_letter
+            if col in TEXT_COLUMNS:
+                for cell in ws[letter][1:]:
+                    cell.number_format = "@"
+            elif col in ["Unit Cost", "Line Cost"]:
+                for cell in ws[letter][1:]:
+                    cell.number_format = "0.00"
+            width = max([len(str(col))] + [len(str(v)) for v in out[col].tolist()]) + 2
+            ws.column_dimensions[letter].width = min(width, 60)
+        ws.freeze_panes = "A2"
+    return buffer.getvalue()
 
 uploaded_file = st.file_uploader("Upload Selfridges PO PDF", type="pdf")
 
@@ -143,7 +183,16 @@ if uploaded_file is not None:
             st.dataframe(df)
             
             csv = df.to_csv(index=False).encode('utf-8')
-            st.download_button("Download CSV", csv, "Selfridges_PO_Fixed.csv", "text/csv")
+            col_csv, col_xlsx = st.columns(2)
+            with col_csv:
+                st.download_button("Download CSV", csv, "Selfridges_PO_Fixed.csv", "text/csv")
+            with col_xlsx:
+                st.download_button(
+                    "Download Excel",
+                    build_excel(df),
+                    "Selfridges_PO_Fixed.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
         else:
             st.error("No items found.")
             with st.expander("Debug Text"):
